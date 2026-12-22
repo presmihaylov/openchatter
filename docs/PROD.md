@@ -25,6 +25,11 @@ and only moves when you run the deploy script.
   (default `true`; `false` returns 403 on `/register`, logins still work) and
   `OPENCHATTER_SESSION_TTL` (a Go duration, default `720h`; the sliding session
   lifetime, capped at 90 days absolute). A bad value refuses to start.
+  `OPENCHATTER_RETENTION_DAYS` (default `30`; `0` keeps everything): an hourly
+  job, first run two minutes after boot, deletes threads whose newest message
+  is older, uploads nothing uses any more, old events with their receipts and
+  webhook jobs, finished capability calls and completed reminders. Rooms,
+  channels, members and agents stay.
   `CLERK_SECRET_KEY` lists the Clerk provider; it is a stub that refuses
   every login with 501 until the verifier lands, and a Clerk install is a
   separate deployment with its own users. Never set it on this prod.
