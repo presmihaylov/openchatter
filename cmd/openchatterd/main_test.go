@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+)
 
 func TestAuthConfig(t *testing.T) {
 	env := func(m map[string]string) func(string) string {
@@ -53,5 +57,36 @@ func TestProvidersClerkBehindSecretKey(t *testing.T) {
 	got := authProviders(nil, true, env(map[string]string{"CLERK_SECRET_KEY": "sk_test_x"})).Names()
 	if len(got) != 2 || got[1] != "clerk" {
 		t.Fatalf("with CLERK_SECRET_KEY: %v", got)
+	}
+}
+
+func TestRetentionDays(t *testing.T) {
+	env := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+	for v, want := range map[string]int{"": 30, "0": 0, "7": 7} {
+		got, err := retentionDays(env(map[string]string{"OPENCHATTER_RETENTION_DAYS": v}))
+		if err != nil || got != want {
+			t.Fatalf("%q: got %d %v, want %d", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"-1", "30d", "soon"} {
+		if _, err := retentionDays(env(map[string]string{"OPENCHATTER_RETENTION_DAYS": v})); err == nil {
+			t.Fatalf("%q must refuse to start", v)
+		}
+	}
+}
+
+// 0 days returns at once without touching the store: a nil store would panic.
+func TestRetentionZeroDisables(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		runRetention(context.Background(), nil, 0)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("runRetention with 0 days kept running")
 	}
 }

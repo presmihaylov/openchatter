@@ -53,6 +53,48 @@ func authConfig(getenv func(string) string) (registration bool, ttl time.Duratio
 	return registration, ttl, nil
 }
 
+// retentionDays reads how many days of chat history to keep: 30 unless the
+// operator says otherwise, and 0 keeps everything.
+func retentionDays(getenv func(string) string) (int, error) {
+	v := envx.GetFrom(getenv, "RETENTION_DAYS")
+	if v == "" {
+		return 30, nil
+	}
+	days, err := strconv.Atoi(v)
+	if err != nil || days < 0 {
+		return 0, fmt.Errorf("OPENCHATTER_RETENTION_DAYS must be a whole number of days, 0 to keep everything, got %q", v)
+	}
+	return days, nil
+}
+
+// retentionFirstRun lets the server settle before the first purge after boot.
+const retentionFirstRun = 2 * time.Minute
+
+// runRetention deletes history older than days shortly after boot, then
+// hourly. 0 days returns at once and deletes nothing.
+func runRetention(ctx context.Context, store *models.Store, days int) {
+	if days == 0 {
+		return
+	}
+	wait := retentionFirstRun
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = time.Hour
+		cutoff := time.Now().AddDate(0, 0, -days)
+		start := time.Now()
+		counts, err := store.PurgeBefore(ctx, cutoff)
+		if err != nil {
+			slog.Error("retention purge failed", "err", err, "cutoff", cutoff, "deleted", counts)
+			continue
+		}
+		slog.Info("retention purge", "cutoff", cutoff, "took", time.Since(start).Round(time.Millisecond), "deleted", counts)
+	}
+}
+
 // authProviders builds the login registry. Password is always on; Clerk
 // joins only on a Clerk deployment (CLERK_SECRET_KEY set, design section 11).
 func authProviders(store auth.PasswordStore, registration bool, getenv func(string) string) *auth.Registry {
@@ -134,6 +176,13 @@ func run() error {
 	if !registration {
 		slog.Info("self-service registration disabled")
 	}
+	retention, err := retentionDays(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if retention == 0 {
+		slog.Info("retention disabled; chat history is kept forever")
+	}
 
 	server := api.New(store, api.Config{
 		PublicURL:           publicURL,
@@ -182,6 +231,8 @@ func run() error {
 			}
 		}
 	}()
+
+	go runRetention(ctx, store, retention)
 
 	// passive presence: a participant whose heartbeat stopped goes offline
 	// without any request, so a sweeper announces that transition as an event
